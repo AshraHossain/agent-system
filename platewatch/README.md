@@ -133,6 +133,51 @@ open endpoint; `--allow-unauthenticated` overrides that only when an authenticat
 front. **Rate limiting, per-user identity and TLS are not implemented**: put this behind a reverse
 proxy that provides them before exposing it to a network.
 
+### Detection & OCR Evaluation (`platewatch eval`)
+
+Scores a labelled set and prints a frozen `EvalReport` JSON. **Detection and reading are scored
+separately**, since a correct read over a badly localised box is luck and a wrong read over a
+perfect box is a reading fault, and they need different fixes.
+
+```bash
+# YAML manifest with ground-truth boxes
+uv run --with transformers --with torch platewatch \
+  --db var/platewatch/plates.db eval manifest.yaml --backend hf
+
+# Filename-labelled folder (each file named after its plate, e.g. ABC1234.jpg)
+PLATEWATCH_LIVE_DIR=/photos uv run --with transformers --with torch platewatch \
+  --db var/platewatch/plates.db eval /photos --backend hf
+```
+
+Manifest shape:
+
+```yaml
+name: my-set
+images:
+  - file: img01.jpg
+    plates: [{text: "ABC1234", box: [60, 120, 260, 170]}]  # [x_min, y_min, x_max, y_max]
+  - file: img02.jpg
+    plates: [{text: "XYZ9081"}]                             # text-only
+  - file: img03.jpg
+    plates: []                                              # negative case
+```
+
+Metrics reported:
+
+| Metric | What it tells you |
+|---|---|
+| detection precision / recall / F1 @ IoU | box-level quality at a fixed IoU threshold (default 0.5) |
+| mean IoU of matches | tightness of accepted boxes |
+| reading exact rate, mean CER | OCR quality over matched predictions only |
+| `needs-review` precision / recall | whether the warning tag is a useful error signal |
+| plate_found_rate | share of labelled plates whose text was read from their own image |
+| search_recall@k | whether the agent's primary tool can retrieve the labelled plate by text |
+
+**Honest limits.** A rate whose denominator is zero is reported as `None`, not a stand-in `0.0`
+or `1.0`. The IoU threshold is a choice, not a ground truth. The ground-truth manifest is read
+only by `evaluation.py`; the pipeline sees image bytes and a source name, and nothing else. A
+test enforces that labels never reach `process_file`.
+
 ### Regional Plate Formats (Optional)
 
 Recognised plates gain a `region:<code>` tag. Nine regions are covered, each with its source cited

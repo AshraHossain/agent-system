@@ -27,6 +27,11 @@ PLATEWATCH_LIVE_DIR=<photos> uv run --with transformers --with torch \
   are covered only by `-m live`. Offline tests use `ScriptedVision`.
 - The Hugging Face defaults have never been run against real photos; do not report accuracy for
   them until the live test has been run and its numbers recorded.
+- Evaluation ground truth lives in a YAML manifest or in filenames; it is read only by
+  `evaluation.py` and the CLI's `eval` branch. The pipeline and the agent must never see a
+  label; `tests/test_evaluation.py::test_pipeline_never_receives_labels` enforces that.
+  `core/evaluation.py` is I/O-free and holds the detection, reading and review-flag metrics;
+  it reports `None` for a rate with no denominator and never stands in with `0.0`.
 - `api.py` is read-only: it may reach only `PlateStore.search` and `.count`, and the database path
   comes from the process, never from a request. Keep probes unauthenticated, keep accepted tokens
   stored as SHA-256 digests, and keep the refusal to bind beyond loopback without one. Rate
