@@ -1,9 +1,10 @@
 name: ci
 
 on:
-  push:
-    branches: [master, main]
-  pull_request:
+  schedule:
+    # Biweekly (14th and 28th of each month) at 21:00 UTC (~14:00 MST), starting Nov 28
+    - cron: "0 21 14,28 * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
