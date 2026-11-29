@@ -39,4 +39,4 @@
 - [x] Region-specific plate format rules: 9 source-cited patterns in `platewatch/core/formats.py`, `region:<code>` tags, optional strict mode via `PLATEWATCH_REGIONS`; Germany excluded (normalisation destroys its format)
 - [ ] Learned embeddings and an ANN index (Qdrant/pgvector) beyond ~10^5 plates
 - [x] Read-only `GET /plates/search` API (`platewatch serve`): bounded query/limit, probes, digest-only bearer tokens, refuses a non-loopback bind without one; no rate limiting, identity or TLS
-- [ ] Detection/OCR evaluation harness on a labelled set
+- [x] Detection/OCR evaluation harness on a labelled set: `platewatch eval` with a YAML manifest or filename-labelled folder; separate detection (IoU precision/recall/F1 with greedy box matching), reading (exact rate, mean CER), `needs-review` precision/recall and end-to-end `search_recall@k`; rates with no denominator report `None`, not 0.0; synthetic set with planted miss/FP/OCR-slip/bad-box exercises every branch
