@@ -40,3 +40,12 @@
 - [ ] Learned embeddings and an ANN index (Qdrant/pgvector) beyond ~10^5 plates
 - [x] Read-only `GET /plates/search` API (`platewatch serve`): bounded query/limit, probes, digest-only bearer tokens, refuses a non-loopback bind without one; no rate limiting, identity or TLS
 - [x] Detection/OCR evaluation harness on a labelled set: `platewatch eval` with a YAML manifest or filename-labelled folder; separate detection (IoU precision/recall/F1 with greedy box matching), reading (exact rate, mean CER), `needs-review` precision/recall and end-to-end `search_recall@k`; rates with no denominator report `None`, not 0.0; synthetic set with planted miss/FP/OCR-slip/bad-box exercises every branch
+
+## Maintenance
+- [ ] Refresh `graphify-out/` locally when convenient (`graphify` runs on a workstation, not in
+      cloud sessions — see [PLANNING.md](PLANNING.md)). The committed graph is from 2026-11-28
+      (`GRAPH_REPORT.md`, 325 files) and is only three modules behind:
+      `traffic-flow-analyzer/trafficflow/core/cache.py`, `platewatch/src/platewatch/api.py`
+      and `platewatch/src/platewatch/evaluation.py`. Note that `cost.json` still records only
+      the 2026-11-16 run, so it understates when the graph was last built — read the date from
+      `GRAPH_REPORT.md` instead.
