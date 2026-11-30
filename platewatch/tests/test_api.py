@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -224,3 +226,26 @@ def test_cli_serve_passes_an_open_store_and_the_bind_options(tmp_path, monkeypat
     db = tmp_path / "plates.db"
     assert cli.main(["--db", str(db), "serve", "--host", "127.0.0.1", "--port", "9123"]) == 0
     assert seen == {"host": "127.0.0.1", "port": 9123, "allow": False, "plates": 0}
+
+
+def test_cli_serve_opens_the_store_read_only(tmp_path, monkeypatch):
+    """`serve` must hand `serve` a store SQLite itself refuses to write.
+
+    `api.py` reaching only `search` and `count` is the first guarantee; this is the second,
+    so a future route or helper cannot write to what the API serves.
+    """
+    from platewatch import api, cli
+
+    seen: dict[str, object] = {}
+
+    def fake_serve(store, host, port, allow_unauthenticated):
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            store.add(_rec("9", "ZZ99ZZZ"))
+        seen.update(plates=store.count())
+
+    monkeypatch.setattr(api, "serve", fake_serve)
+    db = tmp_path / "plates.db"
+    with PlateStore(db) as writable:
+        writable.add(_rec("1", "AB12CDE"))
+    assert cli.main(["--db", str(db), "serve"]) == 0
+    assert seen == {"plates": 1}  # the store still reads, and the write above was refused
