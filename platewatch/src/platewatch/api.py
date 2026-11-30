@@ -1,93 +1,143 @@
-"""Read-only HTTP search over a PlateWatch database: ``GET /plates/search`` and ``GET /health``.
+"""Read-only HTTP surface over the plate store: `GET /plates/search`, plus probes.
 
-The store is opened with SQLite ``mode=ro``, so nothing served here can change it. Plate numbers
-are personal data in many jurisdictions: ``platewatch serve`` binds loopback by default and
-refuses any other address unless a bearer token is configured (``PLATEWATCH_API_TOKEN``).
+Read-only by construction: the only store methods reached are `search` and `count`, so no request
+can write, ingest or delete. The database path comes from the process that starts the server,
+never from a request, exactly as the agent's inbox is fixed in `PlateDeps`.
+
+Authentication follows the sibling OpsPilot service: a client sends `Authorization: Bearer
+<token>` or `X-API-Key: <token>`, and the server stores only SHA-256 digests of accepted tokens
+(`PLATEWATCH_API_TOKEN_SHA256`), so a leaked environment dump does not leak a credential. Probes
+stay open because containers do not send tokens. Binding beyond loopback without a configured
+token is refused rather than quietly serving an open endpoint.
+
+Not implemented here, deliberately: rate limiting, per-user identity and TLS. Put this behind a
+reverse proxy that provides them before exposing it to a network.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Annotated
+import re
+from collections.abc import Sequence
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from platewatch.contracts import SearchHit
 from platewatch.core.store import PlateStore
-from platewatch.core.text import normalize_plate
 
-MIN_TOKEN_LENGTH = 32
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+PUBLIC_PATHS = frozenset({"/health", "/ready"})
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_QUERY_CHARS = 64
+MAX_LIMIT = 50
+SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+}
 
 
-def api_token() -> str | None:
-    """``PLATEWATCH_API_TOKEN``, stripped; None when unset. Short tokens are rejected."""
-    token = os.getenv("PLATEWATCH_API_TOKEN", "").strip()
-    if not token:
-        return None
-    if len(token) < MIN_TOKEN_LENGTH:
-        raise ValueError(f"PLATEWATCH_API_TOKEN must be at least {MIN_TOKEN_LENGTH} characters")
-    return token
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_app(db_path: str | Path, token: str | None = None) -> FastAPI:
-    """Serve ``db_path`` read-only. With ``token``, every route but ``/health`` needs it."""
-    store = PlateStore(db_path, read_only=True)
+def parse_digests(raw: str | None) -> tuple[str, ...]:
+    """Digests from a comma- or whitespace-separated setting; raises on a malformed entry."""
+    digests: list[str] = []
+    for position, entry in enumerate([e for e in re.split(r"[,\s]+", raw or "") if e], start=1):
+        digest = entry.lower()
+        if not DIGEST_RE.match(digest):
+            raise ValueError(
+                f"PLATEWATCH_API_TOKEN_SHA256 entry {position} is not a SHA-256 hex digest "
+                "(64 hex characters)"
+            )
+        if digest not in digests:
+            digests.append(digest)
+    return tuple(digests)
 
-    @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
-        store.close()
 
+def verify_token(token: str, digests: Sequence[str]) -> bool:
+    """Constant-time check against every configured digest, with no early exit."""
+    if not token or not digests:
+        return False
+    presented = hash_token(token)
+    matched = False
+    for digest in digests:
+        matched |= hmac.compare_digest(presented, digest)
+    return matched
+
+
+def request_token(request: Request) -> str:
+    """The token from `Authorization: Bearer <token>` or `X-API-Key`, empty when absent."""
+    header = request.headers.get("authorization", "")
+    scheme, separator, token = header.partition(" ")
+    if separator and scheme.lower() == "bearer":
+        return token.strip()
+    return request.headers.get("x-api-key", "").strip()
+
+
+def build_app(store: PlateStore, digests: Sequence[str] = ()) -> FastAPI:
+    """A read-only app over `store`. With no digests, every request is accepted."""
     app = FastAPI(
-        title="PlateWatch search",
+        title="PlateWatch read-only API",
+        description="Fuzzy search over stored licence plates. No endpoint writes.",
         version="0.1.0",
-        description="Read-only fuzzy search over stored licence plates.",
-        lifespan=lifespan,
     )
 
-    def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
-        if token is None:
-            return
-        scheme, _, given = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(given.encode(), token.encode()):
-            raise HTTPException(
-                status_code=401,
-                detail="missing or invalid bearer token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        protected = digests and request.url.path not in PUBLIC_PATHS
+        if protected and not verify_token(request_token(request), digests):
+            response = JSONResponse({"detail": "unauthorized"}, status_code=401)
+            response.headers["www-authenticate"] = "Bearer"
+            response.headers.update(SECURITY_HEADERS)
+            return response
+        response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
 
-    @app.get("/health")
+    @app.get("/health", summary="Liveness probe (unauthenticated)")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get(
-        "/plates/search",
-        response_model=list[SearchHit],
-        dependencies=[Depends(require_token)],
-        summary="Fuzzy-search stored plates (exact matches first)",
-    )
+    @app.get("/ready", summary="Readiness probe: the store answers (unauthenticated)")
+    def ready() -> dict[str, object]:
+        try:
+            return {"status": "ready", "plates": store.count()}
+        except Exception as exc:  # the store is the only dependency worth reporting on
+            raise HTTPException(
+                status_code=503, detail=f"store unavailable: {type(exc).__name__}"
+            ) from exc
+
+    @app.get("/plates/search", response_model=list[SearchHit], summary="Fuzzy-search plates")
     def search_plates(
-        q: Annotated[
-            str,
-            Query(
-                min_length=1,
-                max_length=MAX_QUERY_CHARS,
-                description="Plate text; case, spaces and punctuation are ignored",
-            ),
-        ],
-        limit: Annotated[int, Query(ge=1, le=50)] = 5,
-        min_score: Annotated[
-            float,
-            Query(ge=0, le=1, description="Minimum similarity for non-exact matches"),
-        ] = 0.3,
+        q: str = Query(min_length=1, max_length=MAX_QUERY_CHARS, description="Plate text"),
+        limit: int = Query(5, ge=1, le=MAX_LIMIT),
     ) -> list[SearchHit]:
-        if not normalize_plate(q):
-            raise HTTPException(status_code=422, detail="query contains no letters or digits")
-        return store.search(q, limit=limit, min_score=min_score)
+        """Search stored plates by text. OCR confusions such as O/0 are tolerated.
+
+        `q` is plate text only: it is normalised to A-Z0-9 and embedded, never used as a path or
+        as SQL. A query that normalises to nothing returns an empty list.
+        """
+        return store.search(q, limit=limit)
 
     return app
+
+
+def serve(store: PlateStore, host: str, port: int, allow_unauthenticated: bool = False) -> None:
+    """Run the API. Refuses to bind beyond loopback without tokens unless told otherwise."""
+    import uvicorn
+
+    digests = parse_digests(os.getenv("PLATEWATCH_API_TOKEN_SHA256"))
+    if host not in LOOPBACK_HOSTS and not digests and not allow_unauthenticated:
+        raise SystemExit(
+            f"refusing to serve on {host} without authentication: set "
+            "PLATEWATCH_API_TOKEN_SHA256 to the SHA-256 digest of a token, bind 127.0.0.1, "
+            "or pass --allow-unauthenticated if an authenticating proxy sits in front"
+        )
+    uvicorn.run(build_app(store, digests), host=host, port=port, log_level="info")
