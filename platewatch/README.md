@@ -119,6 +119,10 @@ Every route is a read. The database path comes from the process that starts the 
 from a request, so `q` is plate text only — normalized and embedded, never used as a path or as
 SQL. Write methods are not routed (`405`), and out-of-range input is rejected with `422`.
 
+`serve` also opens the database with SQLite `mode=ro`, so read-only does not rest on `api.py`
+reaching only `search` and `count`: a write attempt fails in SQLite, whatever reaches the store.
+A new database is still created on first `serve` (empty, so searches return no matches).
+
 To require a token, configure digests rather than the token itself, so an environment dump does
 not leak a credential:
 

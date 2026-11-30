@@ -69,6 +69,29 @@ def _pipeline(tmp_path: Path):
         yield PlatePipeline(v, v, store), store
 
 
+def test_read_only_store_serves_reads_and_refuses_writes(tmp_path):
+    """`read_only=True` is SQLite `mode=ro`: reads work, every write fails at the database."""
+    import sqlite3
+
+    path = tmp_path / "plates.db"
+    with PlateStore(path) as writable:
+        writable.add(_rec("1", "ABC1234"))
+    with PlateStore(path, read_only=True) as ro:
+        assert ro.count() == 1 and ro.search("abc 1234")[0].exact
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            ro.add(_rec("2", "XYZ9081"))
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            ro.mark_image("sha", "b.png")
+
+
+def test_read_only_store_will_not_create_a_database(tmp_path):
+    """A mistyped path must fail loudly, not serve an empty store that looks like no matches."""
+    missing = tmp_path / "typo.db"
+    with pytest.raises(FileNotFoundError, match="no plate database"):
+        PlateStore(missing, read_only=True)
+    assert not missing.exists()
+
+
 def test_scan_is_idempotent_and_skips_bad_files(tmp_path):
     with _pipeline(tmp_path) as (pipe, store):
         (tmp_path / "broken.png").write_bytes(b"not an image")

@@ -68,7 +68,12 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_demo()
     args.db.parent.mkdir(parents=True, exist_ok=True)
-    with PlateStore(args.db) as store:
+    if args.cmd == "serve":
+        # Create the file and schema if this database is new, then open it read-only below.
+        # SQLite then refuses every write, so being read-only does not depend on `api.py`
+        # reaching only `search` and `count`.
+        PlateStore(args.db).close()
+    with PlateStore(args.db, read_only=args.cmd == "serve") as store:
         if args.cmd == "ingest":
             det, rd = _backend(args.backend)
             print(PlatePipeline(det, rd, store).scan_inbox(args.inbox).model_dump_json(indent=2))

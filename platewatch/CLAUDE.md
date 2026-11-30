@@ -33,9 +33,12 @@ PLATEWATCH_LIVE_DIR=<photos> uv run --with transformers --with torch \
   `core/evaluation.py` is I/O-free and holds the detection, reading and review-flag metrics;
   it reports `None` for a rate with no denominator and never stands in with `0.0`.
 - `api.py` is read-only: it may reach only `PlateStore.search` and `.count`, and the database path
-  comes from the process, never from a request. Keep probes unauthenticated, keep accepted tokens
-  stored as SHA-256 digests, and keep the refusal to bind beyond loopback without one. Rate
-  limiting, per-user identity and TLS are out of scope here; say so rather than implying otherwise.
+  comes from the process, never from a request. `serve` backs that with SQLite `mode=ro`
+  (`PlateStore(..., read_only=True)`), so a write fails in the database rather than relying on
+  which methods the routes call; keep both guarantees. Keep probes unauthenticated, keep
+  accepted tokens stored as SHA-256 digests, and keep the refusal to bind beyond loopback
+  without one. Rate limiting, per-user identity and TLS are out of scope here; say so rather
+  than implying otherwise.
 - Regional formats live in `core/formats.py`, one entry per region with the source URL it came
   from. Never add a pattern from memory, and never turn a format check into a rejection gate: old
   formats, personalised marks and non-car schemes are all legitimate and match nothing. A region
